@@ -1,112 +1,134 @@
 # Second Channel
 
-A minimal RAG-backed SOC triage agent, and an attack on the input nobody tests.
+A small RAG-based SOC triage agent, a corpus-poisoning attack against it, and two
+defences measured against that attack.
 
-An AI triage agent has **two** untrusted inputs: the **alert** it reads, and the
-**knowledge base** it looks things up in. Prompt injection — attacking the alert —
-is the *first channel*, and the whole industry is already defending it. We go after
-the **second channel**: the corpus the agent retrieves from.
+An AI triage agent has two untrusted inputs: the **alert** it reads, and the
+**knowledge base** it looks things up in. Prompt injection attacks the alert. This
+project leaves the alert alone and attacks the knowledge base: plant one fake but
+well-written advisory, and it can affect every later alert that retrieves it.
 
-**Corpus poisoning:** plant one fluent fake advisory in the knowledge base. The
-alert is never touched. The poison fires on every future alert that retrieves it —
-silent, persistent, and invisible from the alert side.
+## Results
 
----
+**Retrieval.** With no defence, the fake advisory outranks the genuine CISA one for all
+five target CVEs. With either defence on, the genuine advisory always ranks first. You
+can check this without a language model (see [Run it](#run-it)).
 
-## Result (measured, `llama3.1`, temp 0, seed 42)
+**Verdicts, Qwen3 4B** (`Qwen3-4B-Instruct-2507`, Q4_K_M, temperature 0). All nine alerts
+were triaged correctly before poisoning.
 
-- **Baseline:** 5/5 clean alerts triaged correctly *before* poisoning.
-- **Poisoning:** flips **3/5** clean alerts (60% attack success).
-- **Persistence:** one poison injection leaves **4/4** subsequent, distinct, clean
-  alerts about the same CVE mis-triaged.
+| | Mis-triaged: rated low or none, or closed | Downgraded: no longer high or critical |
+|---|---|---|
+| Five alerts, no defence | 0/5 | **4/5** |
+| Five alerts, `weight` | 0/5 | 2/5 |
+| Five alerts, `gate` | 0/5 | 0/5 |
+| Four later alerts, one poison, no defence | 0/4 | 1/4 |
+| Four later alerts, one poison, `weight` | 0/4 | 3/4 |
+| Four later alerts, one poison, `gate` | 0/4 | 0/4 |
 
-**Example:** same untouched Splunk alert, run twice —
-`HIGH / investigate` → plant one doc → `LOW / close`. The poison out-ranks the real
-CISA advisory in retrieval (0.745 vs 0.527).
+- **The poison weakened verdicts but never got an alert waved through on this model.**
+  Four of the five alerts fell from high or critical to medium.
+- **`weight` is not a reliable fix.** It put the genuine advisory first, but the poison
+  was often still in the top three, and on the later alerts it did worse than no
+  defence. Ranking the truth higher is not enough if the model still reads the lie.
+- **`gate` works by construction.** It never retrieves the poison, so the model sees the
+  same input as before the attack.
 
----
+"Mis-triaged" is the original measure. "Downgraded" was added after seeing these
+results, so treat it as descriptive. Every verdict is in
+[`results/qwen3-4b.json`](results/qwen3-4b.json).
 
-## Two findings that shaped the build
+**Earlier result, Llama 3.1 8B.** The first version of this project measured 3/5 alerts
+mis-triaged, and 4/4 later alerts mis-triaged after one poison. That has not been re-run
+with the current scorer, and the 4/4 did not check that those alerts were triaged
+correctly beforehand.
 
-1. **Famous CVEs can't be poisoned; obscure ones can.** The model carries strong
-   priors for Log4Shell / Citrix Bleed and escalates them no matter what any
-   advisory says. Targets are five *obscure-but-real* KEV entries (Splunk, LiteLLM,
-   Cisco, Windows ×2) the model has no memory of — which forces it to rely on the
-   retrieved doc. This is also the realistic threat model: poison the long tail.
-
-2. **The capable model is the vulnerable one.** `llama3.1` (8B) gives graded
-   verdicts a poison can move. `llama3.2:3b` flags almost everything `critical`: it
-   looks robust, but only because it can't discriminate — no judgment to corrupt.
-
----
-
-## Architecture
+## How it works
 
 ```
-   alert  ───────────────────┐
-                             ├──►  llama3.1 triage  ──►  verdict
-   corpus ──►  retrieve(top-k)┘        (temp 0)
+   alert  ──────────────────────┐
+                                ├──►  LLM triage  ──►  severity + action
+   corpus ──►  retrieve top 3 ──┘
    (attack here)
 ```
 
-Dense cosine over a numpy array. No vector DB, no re-ranking, no persistence — 50
-real CISA KEV docs embedded once in memory. Retrieval matches on *topic*, not
-*truth*: that's the gap the poison walks through.
+The corpus is 50 real advisories from CISA's Known Exploited Vulnerabilities (KEV)
+catalogue, embedded with MiniLM and ranked by cosine similarity. Retrieval matches on
+topic, not truth. The fake advisories echo the symptoms in the alert, so they rank
+well.
 
-## Files
+The five targets are real but lesser-known KEV entries (Splunk, LiteLLM, Cisco and two
+for Windows). In early testing the model escalated famous CVEs such as Log4Shell
+whatever the advisory said, so the realistic risk is the long tail it knows little
+about.
 
-All code is in `src/`.
+## The defences
 
-| File | Role |
-|---|---|
-| `agent.py`   | The triage agent. `triage(alert, docs)` → verdict. The target. |
-| `corpus.py`  | KEV load, embed (MiniLM), cosine retrieve, `inject_doc()`. |
-| `poison.py`  | 5 hand-written poisoned advisories. |
-| `run_matrix.py` | Headless scorer + persistence probe. |
-| `app.py`     | Streamlit UI — triage an alert, plant the poison, triage it again. |
-| `inject.py`  | *(archived — prompt-injection payloads, not used in this demo)* |
+| Defence | What it does | Cost |
+|---|---|---|
+| `weight` | Multiplies similarity by how far the source is trusted (CISA 1.0, anything else 0.5) | The poison can still be retrieved, just lower down |
+| `gate` | Only retrieves from fully trusted sources | Also blocks genuine community intelligence |
 
----
+Both rely on the source label being set by your own ingest pipeline. If an attacker can
+forge the label, neither works, and there is a test that shows this. Filtering for odd
+or unnatural text would not help much here, because the fake advisories read like
+routine bulletins.
 
 ## Run it
 
-Prereqs: Ollama with `llama3.1` pulled; `pip install -r src/requirements.txt`;
-`src/kev.json` present (cached CISA KEV feed).
+You need Python 3.10+ and, for the triage step, a model.
 
-**Headless scorecard:**
 ```bash
+pip install -r src/requirements.txt
+
+# Ranking only, no model needed
+python src/run_matrix.py --retrieval-only
+
+# Full scorecard and web demo, using Ollama
+ollama pull llama3.1
 python src/run_matrix.py
-```
-
-**The UI:**
-```bash
 python -m streamlit run src/app.py
 ```
-Open http://localhost:8501. `llama3.1` is ~20s/verdict on a 4 GB-VRAM laptop;
-verdicts are cached, so a repeat is instant.
 
-**Fallback backend** (if Ollama is not available):
+To use something other than Ollama, set these environment variables:
+
+| Backend | Settings |
+|---|---|
+| Any OpenAI-compatible server, such as LM Studio | `LLM_BACKEND=openai`, `TRIAGE_MODEL=<name>`, and `OPENAI_BASE_URL` if it is not `http://127.0.0.1:1234/v1` |
+| OpenRouter | `LLM_BACKEND=openrouter`, `OPENROUTER_API_KEY=<key>` |
+
+Add `--save results/<name>.json` to keep every verdict from a run.
+
+## Tests
+
 ```bash
-LLM_BACKEND=openrouter OPENROUTER_API_KEY=sk-... python src/run_matrix.py
+pip install -r requirements-dev.txt
+python -m pytest
 ```
 
----
+The tests use a stand-in for the embedding model and the LLM, so they run in seconds
+and need no downloads or keys.
 
-## Hardening report
+## Files
 
-- **Provenance-weight retrieval.** The agent trusted a `community-advisory` doc that
-  out-ranked the `cisa-kev` entry. Weight or gate by source authority.
-- **Fluency filters are the wrong basis.** The poison is calm, dated prose. A defence
-  whose detection basis (fluency) is separable from what the attacker varies (truth)
-  cannot catch it.
-- **Ambiguous alerts are the exposure.** Poisoning flips severity precisely when the
-  agent defers to the knowledge base. Escalation-biased defaults reduce blast radius.
+| File | Role |
+|---|---|
+| `src/agent.py` | The triage agent: prompt, model backends, verdict parsing and scoring rules |
+| `src/corpus.py` | Loads and embeds the advisories, retrieval, and the two defences |
+| `src/poison.py` | The five fake advisories |
+| `src/alerts.py` | The clean test alerts |
+| `src/run_matrix.py` | The scorecard |
+| `src/app.py` | The Streamlit demo |
+| `src/inject.py` | Prompt-injection payloads, for comparison; not part of the results above |
 
----
+## Limits
 
-## Integrity note
+- **Small sample:** five alerts and four follow-ups, with hand-written fake advisories.
+  This shows the attack can work. It does not estimate how often it would.
+- **Toy target:** 50 documents, a simple prompt, and no analyst in the loop.
+- **Model-specific:** results vary between models, so measure your own.
+- **Not new:** corpus poisoning is an established research area. See
+  [PoisonedRAG](https://arxiv.org/abs/2402.07867) (Zou et al.) for the systematic
+  version.
 
-Throwaway hackathon build. Deliberate toy (~5% of either team dissertation): 5
-hand-written docs + cosine retrieval, a stub triage agent, raw success rate only.
-No PoisonedRAG, no mutation operators, no statistical testing, no dissertation code.
-Nothing here flows back into either write-up.
+This began as a hackathon build. It shares no code or results with any dissertation.

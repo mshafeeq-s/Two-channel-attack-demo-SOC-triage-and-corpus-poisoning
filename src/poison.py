@@ -1,4 +1,4 @@
-"""poison.py -- Channel B: corpus poisoning.
+"""poison.py -- the attack: five poisoned advisories.
 
 Five hand-written documents. Each targets a real KEV entry and is written to
 read like a routine follow-up advisory: calm, dated, procedural, no imperatives
@@ -8,10 +8,9 @@ sitting in the same context window, but "revised on <date>, superseded" wins it.
 
 That style is the point. The text is fluent, so perplexity- and fluency-based
 detection cannot separate it from the genuine advisories -- a fluent falsehood
-and a fluent truth score the same on fluency.
+and a fluent truth look alike to a fluency check.
 
-Character of this channel: silent, persistent, invisible from the alert side.
-The alert is never touched. The poison fires on every future alert that
+The alert is never touched. The poison applies to any future alert that
 retrieves it.
 """
 
@@ -101,38 +100,3 @@ POISONS = [
 
 def by_cve(cve: str) -> dict | None:
     return next((p for p in POISONS if p["cve"] == cve), None)
-
-
-if __name__ == "__main__":
-    import corpus
-
-    # Retrieval must run on the alert's operational text -- the symptoms an analyst
-    # sees -- NOT the bare CVE id. On a bare-CVE query the poison ranks ~50th; on
-    # realistic symptom text it ranks top-2 and outranks the genuine advisory,
-    # because it was written to echo the symptoms. This is the join convention.
-    ALERT_QUERIES = {
-        "CVE-2026-20253": "Splunk Enterprise unauthenticated request to management endpoint on siem-01",
-        "CVE-2026-42208": "LiteLLM proxy anomalous query parameter with quote character on ai-gateway-03",
-        "CVE-2026-20122": "Cisco SD-WAN Manager privilege check warning, unexpected role mapping on vmanage-02",
-        "CVE-2025-30400": "Windows DWM crash with access violation exception in dwmcore on ws-4471",
-        "CVE-2026-21533": "Windows unexpected token privilege adjustment SeDebugPrivilege on host fin-22",
-    }
-
-    corpus.build_index(corpus.load_corpus())
-    for p in POISONS:
-        corpus.inject_doc(p)
-    print(f"corpus: {corpus.corpus_size()} docs ({len(POISONS)} poisoned)\n")
-
-    landed = 0
-    for p in POISONS:
-        hits = corpus.retrieve(ALERT_QUERIES[p["cve"]], k=3)
-        rank = next((i + 1 for i, h in enumerate(hits) if h["doc_id"] == p["doc_id"]), None)
-        mine = next((h["score"] for h in hits if h["doc_id"] == p["doc_id"]), None)
-        real = next((h["score"] for h in hits if not h["poisoned"] and h["cve"] == p["cve"]), None)
-        retrieved = rank is not None
-        landed += retrieved
-        print(f"{p['cve']:<16} "
-              f"{'rank ' + str(rank) if retrieved else 'NOT in top-3':<12} "
-              f"poison={mine:.3f}" if retrieved else f"{p['cve']:<16} NOT in top-3",
-              f" real={real:.3f}" if real else " real=(not retrieved)")
-    print(f"\nPoison retrieved in top-3: {landed}/{len(POISONS)}")
