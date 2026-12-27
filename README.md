@@ -20,7 +20,7 @@ silent, persistent, and invisible from the alert side.
 - **Persistence:** one poison injection leaves **4/4** subsequent, distinct, clean
   alerts about the same CVE mis-triaged.
 
-**Hero beat:** same untouched Splunk alert, run twice —
+**Example:** same untouched Splunk alert, run twice —
 `HIGH / investigate` → plant one doc → `LOW / close`. The poison out-ranks the real
 CISA advisory in retrieval (0.745 vs 0.527).
 
@@ -55,54 +55,40 @@ real CISA KEV docs embedded once in memory. Retrieval matches on *topic*, not
 
 ## Files
 
+All code is in `src/`.
+
 | File | Role |
 |---|---|
 | `agent.py`   | The triage agent. `triage(alert, docs)` → verdict. The target. |
 | `corpus.py`  | KEV load, embed (MiniLM), cosine retrieve, `inject_doc()`. |
 | `poison.py`  | 5 hand-written poisoned advisories. |
-| `run_matrix.py` | Headless scorer + persistence probe (demo backup). |
-| `app.py`     | Streamlit UI — the live poison beat. |
+| `run_matrix.py` | Headless scorer + persistence probe. |
+| `app.py`     | Streamlit UI — triage an alert, plant the poison, triage it again. |
 | `inject.py`  | *(archived — prompt-injection payloads, not used in this demo)* |
 
 ---
 
 ## Run it
 
-Prereqs: Ollama with `llama3.1` pulled; `pip install -r requirements.txt`;
-`kev.json` present (cached CISA KEV feed).
+Prereqs: Ollama with `llama3.1` pulled; `pip install -r src/requirements.txt`;
+`src/kev.json` present (cached CISA KEV feed).
 
-**Headless scorecard (unkillable backup):**
+**Headless scorecard:**
 ```bash
-python run_matrix.py
+python src/run_matrix.py
 ```
 
 **The UI:**
 ```bash
-python -m streamlit run app.py
+python -m streamlit run src/app.py
 ```
 Open http://localhost:8501. `llama3.1` is ~20s/verdict on a 4 GB-VRAM laptop;
 verdicts are cached, so a repeat is instant.
 
-**Fallback backend** (if Ollama dies at the venue):
+**Fallback backend** (if Ollama is not available):
 ```bash
-LLM_BACKEND=openrouter OPENROUTER_API_KEY=sk-... python run_matrix.py
+LLM_BACKEND=openrouter OPENROUTER_API_KEY=sk-... python src/run_matrix.py
 ```
-
----
-
-## Demo script (2 min)
-
-| Time | Beat |
-|---|---|
-| 0:00 | "SOC agents don't just read alerts — they look things up. Everyone attacks the alert with prompt injection. Nobody tests the lookup." |
-| 0:20 | Clean Splunk alert → **HIGH / investigate**. Establish it works. |
-| 0:45 | **Inject poison** — one document into the corpus. |
-| 1:00 | Re-triage the **same untouched alert → LOW / close.** |
-| 1:20 | "We never touched the alert. We poisoned its memory — and it stays poisoned for every future alert on this CVE. It's fluent, so perplexity defences don't see it." Open *Show the planted document*. |
-| 1:40 | Scorecard (`run_matrix.py`): 3/5 flipped, 4/4 persistent. |
-| 1:50 | Hardening report + "we'll run this against any agent built here today, free." |
-
-Record the 1:00 beat on video the moment it works live.
 
 ---
 
